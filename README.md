@@ -5,7 +5,7 @@
   <a href="docs/SETUP.md">Guia de instalação</a> ·
   <a href="PLANEJAMENTO.md">Planejamento acadêmico</a>
   <br /><br />
-  <img alt="Versão 1.1.0" src="https://img.shields.io/badge/release-1.1.0-21483c?style=flat-square" />
+  <img alt="Versão 1.1.1" src="https://img.shields.io/badge/release-1.1.1-21483c?style=flat-square" />
   <img alt="Licença MIT" src="https://img.shields.io/badge/license-MIT-247357?style=flat-square" />
   <img alt="JavaScript" src="https://img.shields.io/badge/JavaScript-ES%20Modules-f7df1e?style=flat-square&logo=javascript&logoColor=black" />
   <img alt="Supabase" src="https://img.shields.io/badge/Supabase-PostgreSQL-3ecf8e?style=flat-square&logo=supabase&logoColor=white" />

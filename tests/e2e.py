@@ -62,13 +62,37 @@ try:
   login('demo-admin');goto('/admin/contribuicoes');expect(page.get_by_text('Nova evidência fictícia: a iluminação continua apagada.')).to_be_visible();go_url(url);page.locator('.moderate-entry[data-status=approved]').last.click();expect(page.locator('.timeline .mini-tag')).to_have_count(0);page.select_option('#moderate-form select','resolved');page.locator('#moderate-form button[type=submit]').click();expect(page.locator('.detail-head .status')).to_have_text('Resolvida');
   login('demo-citizen');goto('/notificacoes');expect(page.locator('.notification-row').first).to_be_visible();page.locator('#mark-notifications').click();expect(page.locator('.notification-row.unread')).to_have_count(0);
   goto('/admin');expect(page.locator('.error-box')).to_be_visible();
-  for width in [320,390,768,1024,1440]:
+  def assert_responsive(width,path):
+   # Wait for font layout and map ResizeObserver updates, then retain the
+   # original strict document-width assertion with actionable diagnostics.
+   page.evaluate("async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); }")
+   dims=page.evaluate("""() => ({viewport:innerWidth, document:document.documentElement.scrollWidth,
+     offenders:[...document.querySelectorAll('main *')].filter(e=>{
+       const r=e.getBoundingClientRect();return r.width>0 && r.right>innerWidth+1 && !e.closest('.map-canvas,.category-chips');
+     }).slice(0,15).map(e=>({tag:e.tagName,id:e.id,cls:e.getAttribute('class'),right:Math.round(e.getBoundingClientRect().right),width:Math.round(e.getBoundingClientRect().width)}))})""")
+   if dims['document']>dims['viewport']+1:
+    slug=path.strip('/').replace('/','-') or 'home'
+    page.screenshot(path=str(shots/f'overflow-{width}-{slug}.png'),full_page=True)
+    raise AssertionError(f'Horizontal overflow: {width} {path} | {dims}')
+  for width in [320,360,390,768,1024,1440]:
    page.set_viewport_size({'width':width,'height':844})
    for path in ['/','/explorar','/nova','/login','/perfil','/minhas']:
-    goto(path);assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1'), f'Horizontal overflow: {width} {path}'
+    goto(path);assert_responsive(width,path)
+    if path=='/nova' and width<=390:
+     expect(page.locator('#occ-form')).to_be_visible()
+     # Exercise a long filename, the manual coordinates and GPS failure text.
+     page.locator('#lat').fill('-1.455800');page.locator('#lng').fill('-48.490200')
+     page.locator('input[type=file]').set_input_files({'name':'evidencia-'+('localizacao-'*15)+'.png','mimeType':'image/png','buffer':png})
+     expect(page.locator('.file-card')).to_have_count(1)
+     page.locator('#gps-state').evaluate("el => el.textContent = 'Localização não autorizada. Selecione no mapa.'")
+     assert_responsive(width,path+'-media')
+     for selector in ['#gps','#lat','#lng','.file-label','.record-btn','#occ-form button[type=submit]']:
+      box=page.locator(selector).bounding_box()
+      assert box and box['x']>=0 and box['x']+box['width']<=width+1, f'Control outside viewport: {width} {selector} {box}'
+     if width==320:page.screenshot(path=str(shots/'mobile-form-320.png'),full_page=True)
    if width<=800:
     goto('/');expect(page.locator('.mobile-nav')).to_be_visible();page.locator('#menu').click();expect(page.locator('#sidebar')).to_have_class(re.compile('open'));page.locator('#nav-scrim').click(position={'x':width-6,'y':100});expect(page.locator('#sidebar')).not_to_have_class(re.compile('open'))
-    goto('/explorar');page.locator('#map-view').click();expect(page.locator('#explore-map')).to_be_visible();assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1'), f'Map overflow at {width}'
+    goto('/explorar');page.locator('#map-view').click();expect(page.locator('#explore-map')).to_be_visible();assert_responsive(width,'/explorar-mapa')
     if width==390:page.screenshot(path=str(shots/'mobile-map.png'),full_page=False);goto('/');page.screenshot(path=str(shots/'mobile.png'),full_page=False)
   assert not errors, errors
   print(('OFFLINE UI OK: ' if offline else 'E2E OK: ')+'home, map/list/filter, citizen create/media, guest privacy, admin approval, unique confirmation, follow, update moderation, notification, citizen admin denial, responsive mobile.')
