@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+const state=new Map();Object.defineProperty(globalThis,'localStorage',{value:{getItem:k=>state.get(k)??null,setItem:(k,v)=>state.set(k,v)},configurable:true});
+const {DemoAPI,SupabaseAPI}=await import('../src/data.js');
+const input={title:'Teste acadêmico de iluminação',description:'Registro fictício para validar o fluxo de moderação.',category_id:'light',address:'Belém, local ilustrativo',latitude:-1.454,longitude:-48.481};
+test('complete demo workflow, permission checks, notifications and category management',async()=>{
+ state.clear();const api=new DemoAPI();assert.equal((await api.list()).total,5);assert.equal((await api.list({category:'flood'})).total,1);await assert.rejects(api.create(input,[]));
+ await api.loginDemo('demo-citizen');const id=await api.create(input,[]);assert.equal((await api.detail(id)).occurrence.status,'pending');assert.equal((await api.list()).total,5);await assert.rejects(api.moderate(id,'published',''));await assert.rejects(api.confirm(id));await api.edit(id,{...input,title:'Registro revisado pelo autor'});
+ await api.logout();await assert.rejects(api.detail(id));await api.loginDemo('demo-admin');assert.equal((await api.stats()).pending,2);assert.equal((await api.stats(true)).total,5);await api.moderate(id,'needs_changes','Ajuste a descrição.');
+ await api.loginDemo('demo-citizen');await api.edit(id,input);assert.equal((await api.detail(id)).occurrence.status,'pending');await api.loginDemo('demo-admin');await api.moderate(id,'published','Aprovado.');assert.equal((await api.list()).total,6);await api.loginDemo('demo-citizen');await assert.rejects(api.confirm(id));await assert.rejects(api.edit(id,input));
+ await api.loginDemo('demo-neighbor');await api.confirm(id);await api.confirm(id);assert.equal((await api.detail(id)).confirmations.length,1);await api.follow(id,true);assert.equal((await api.detail(id)).following,true);const entry=await api.post(id,'update','Atualização fictícia.',[]);assert.equal((await api.detail(id)).entries.find(x=>x.id===entry).status,'pending');await api.report(id,null,'Situação fictícia para teste.');await assert.rejects(api.moderateEntry(entry,'approved'));
+ await api.logout();assert.equal((await api.detail(id)).entries.length,0);await api.loginDemo('demo-admin');assert((await api.pendingEntries()).some(e=>e.id===entry));assert((await api.reports()).some(r=>r.occurrence_id===id));await api.moderateEntry(entry,'approved');await api.moderate(id,'resolved','Registro resolvido.');await api.resolveReport((await api.reports()).find(r=>r.occurrence_id===id).id);assert.equal((await api.reports()).length,0);await api.saveCategory({id:'test',name:'Teste',description:'Categoria fictícia',color:'#123456',active:true});assert((await api.categories()).some(x=>x.id==='test'));
+ await api.loginDemo('demo-citizen');assert((await api.notifications()).length>=3);await api.markNotifications();assert((await api.notifications()).every(n=>n.read_at));assert((await api.detail(id)).history.length>=4);await assert.rejects(api.post(id,'comment','Ocorrência encerrada.',[]));await assert.rejects(api.saveCategory({id:'bad',name:'Falha',color:'#000000',active:true}));await api.updateProfile('Cidadão de teste');assert.equal((await api.user()).display_name,'Cidadão de teste');const restarted=new DemoAPI();assert.equal((await restarted.detail(id)).occurrence.status,'resolved');
+});
+test('Supabase HTTP adapter: public queries, login, role, RPC and upload metadata',async()=>{
+ state.clear();const realFetch=globalThis.fetch;let calls=[];const id='9a19f509-5e3b-4344-9be7-2431f0bc7580';const cfg={url:'https://example.supabase.co',key:'sb_publishable_test'};const client=new SupabaseAPI(cfg);
+ globalThis.fetch=async(url,opts)=>{const u=new URL(url);calls.push({path:u.pathname,query:u.search,method:opts.method,headers:opts.headers,body:opts.body});const response=(value,headers={})=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json',...headers}});
+  if(u.pathname==='/auth/v1/token')return response({access_token:'test-token',refresh_token:'refresh',expires_in:3600});
+  if(u.pathname==='/auth/v1/user')return response({id,email:'citizen@example.com'});
+  if(u.pathname==='/rest/v1/profiles')return response([{id,display_name:'Cidadão teste'}]);
+  if(u.pathname==='/rest/v1/rpc/is_admin')return response(false);
+  if(u.pathname==='/rest/v1/occurrences')return response([],{ 'Content-Range':'*/0'});
+  if(u.pathname.startsWith('/storage/v1/object/evidence/'))return response({Key:'ok'});
+  if(u.pathname==='/rest/v1/rpc/create_occurrence')return response(JSON.parse(opts.body).p_id);
+  if(u.pathname.includes('/object/sign/'))return response({signedURL:'/object/sign/evidence/test?token=example'});
+  if(u.pathname.startsWith('/rest/v1/rpc/'))return response(null);
+  throw Error('Unexpected call '+url);
+ };
+ try{assert.equal((await client.list({category:'infra',search:'buraco'})).total,0);assert(calls[0].query.includes('category_id=eq.infra'));assert(!calls[0].headers.Authorization);await assert.rejects(client.list({scope:'admin'}));const user=await client.login('citizen@example.com','test-password');assert.equal(user.role,'citizen');assert.equal(calls.find(x=>x.path==='/auth/v1/user').headers.Authorization,'Bearer test-token');const f=new File(['test'],'evidence.png',{type:'image/png'});const created=await client.create(input,[{file:f,description:'Teste'}]);const req=calls.find(x=>x.path==='/rest/v1/rpc/create_occurrence');assert.equal(JSON.parse(req.body).p_id,created);assert(JSON.parse(req.body).p_media[0].path.startsWith(id+'/'+created+'/'));assert.equal(calls.find(x=>x.path.includes('/storage/v1/object/evidence/')).headers['x-upsert'],'false');assert.equal(await client.signed('test'),'https://example.supabase.co/storage/v1/object/sign/evidence/test?token=example');await client.confirm(created);assert.equal(JSON.parse(calls.at(-1).body).p_id,created);}finally{globalThis.fetch=realFetch;}
+});

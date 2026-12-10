@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+.vercel/
+
+tests/screenshots/
+__pycache__/
