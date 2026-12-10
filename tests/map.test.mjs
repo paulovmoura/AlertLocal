@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fitMap,screenPoint,clusterPoints} from '../src/map.js';
+import {safeReturnPath} from '../src/model.js';
+const rows=[{id:'a',latitude:-1.45,longitude:-48.49},{id:'b',latitude:-1.46,longitude:-48.47},{id:'c',latitude:-1.44,longitude:-48.50}];
+test('fit shows every occurrence inside desktop and mobile map',()=>{for(const [w,h] of [[960,580],[340,420]]){const f=fitMap(rows,w,h);for(const r of rows){const p=screenPoint(r,f.center,f.zoom,w,h);assert(p.x>=0&&p.x<=w&&p.y>=0&&p.y<=h);}assert(f.zoom>=2&&f.zoom<=16);}});
+test('empty map defaults to Belem; single record stays at a reasonable zoom',()=>{assert.deepEqual(fitMap([],340,420),{center:[-1.4558,-48.4902],zoom:13});const f=fitMap(rows.slice(0,1),340,420,{max:15});assert.equal(f.zoom,15);const p=screenPoint(rows[0],f.center,f.zoom,340,420);assert(Math.abs(p.x-170)<.0001&&Math.abs(p.y-210)<.0001);});
+test('group nearby pins without losing any occurrences',()=>{const points=[{x:20,y:20,id:'a'},{x:35,y:20,id:'b'},{x:300,y:400,id:'c'}];const groups=clusterPoints(points);assert.equal(groups.length,2);assert.equal(groups[0].x,27.5);assert.deepEqual(groups.flatMap(g=>g.items.map(p=>p.id)).sort(),['a','b','c']);});
+test('map projection handles nearby locations across the antimeridian',()=>{const points=[{latitude:10,longitude:179.9},{latitude:10,longitude:-179.9}];const f=fitMap(points,600,400);assert(Math.abs(f.center[1])>179);for(const r of points)assert(Math.abs(screenPoint(r,f.center,f.zoom,600,400).x-300)<300);});
+test('authentication return path is limited to internal known routes',()=>{for(const p of ['/nova','/ocorrencia/demo-1','/editar/123-abc','/admin/registros','/minhas'])assert.equal(safeReturnPath(p),p);for(const p of [null,'https://evil.invalid','//evil.invalid','/login','/nova?x=y','/ocorrencia/../admin','/admin/other'])assert.equal(safeReturnPath(p),'');});

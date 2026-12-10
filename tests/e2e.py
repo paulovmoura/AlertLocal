@@ -1,39 +1,77 @@
-"""Offline browser smoke test; requires Python Playwright and Chromium."""
-import subprocess, time, pathlib, base64, os, re, urllib.request
+"""Browser E2E against real local assets and demo adapter; requires Python Playwright and Chromium. No live writes."""
+import pathlib, base64, os, re, mimetypes, sys
+from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
 
 root=pathlib.Path(__file__).resolve().parent.parent
-server=subprocess.Popen(['node','scripts/dev.mjs'],cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+origin='https://alertalocal.test'
+offline='--offline' in sys.argv
 shots=root/'tests'/'screenshots';shots.mkdir(exist_ok=True)
 try:
- for _ in range(30):
-  try:
-   urllib.request.urlopen('http://127.0.0.1:5173/',timeout=1).close();break
-  except Exception: time.sleep(.25)
  with sync_playwright() as p:
   browser=p.chromium.launch(headless=True,**({'executable_path':os.environ['CHROMIUM_EXECUTABLE']} if os.environ.get('CHROMIUM_EXECUTABLE') else {}))
   context=browser.new_context(viewport={'width':1440,'height':1000},accept_downloads=True)
-  page=context.new_page(); errors=[]; page.on('pageerror',lambda e:errors.append(str(e)))
-  page.route('https://tile.openstreetmap.org/**',lambda r:r.abort())
+  page=context.new_page();page.set_default_timeout(7000); errors=[]; page.on('pageerror',lambda e:errors.append(str(e)))
+  # Serve real project assets via browser request interception, independent of DNS.
+  # src/config.js stays in demo mode; no request reaches production.
+  def asset(route):
+   path=urlparse(route.request.url).path
+   if path=='/':path='/index.html'
+   file=(root/path.lstrip('/')).resolve()
+   if not file.is_relative_to(root) or not file.is_file():return route.fulfill(status=404,body='Not found')
+   if path=='/src/config.js':return route.fulfill(content_type='text/javascript',body="export default {url:'',key:'',demo:true,tiles:'https://tile.openstreetmap.org/{z}/{x}/{y}.png',attribution:'OpenStreetMap'};")
+   route.fulfill(content_type=mimetypes.guess_type(file)[0] or 'application/octet-stream',body=file.read_bytes())
+  if offline:
+   # Test DOM/CSS and user flows without top-level network navigation. Only
+   # browser storage/UUID and tile loading are replaced in this harness.
+   html=(root/'index.html').read_text().replace('<link rel="stylesheet" href="/src/styles.css">','<style>'+(root/'src/styles.css').read_text()+'</style>')
+   html=re.sub(r'<script type="module"[^>]*></script>','',html)
+   html=re.sub(r'<link rel="icon"[^>]*>','',html)
+   page.set_content(html)
+   logo='data:image/svg+xml;base64,'+base64.b64encode((root/'public/logo.svg').read_bytes()).decode()
+   pre="""const config={demo:true,tiles:'data:image/png;base64,invalid',attribution:'OpenStreetMap'};const memory=new Map();Object.defineProperty(window,'localStorage',{value:{getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v)}});if(!crypto.randomUUID)Object.defineProperty(crypto,'randomUUID',{value:()=>{const a=crypto.getRandomValues(new Uint8Array(16));a[6]=(a[6]&15)|64;a[8]=(a[8]&63)|128;const h=[...a].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);}});"""
+   parts=[]
+   for name in ['model','icons','data','map','media','app']:
+    code=(root/'src'/f'{name}.js').read_text()
+    code=re.sub(r'^import .*?;\s*','',code,flags=re.M).replace('export ','').replace('/public/logo.svg',logo)
+    if name=='data':
+     code=re.sub(r'^async function blobOp\(.*$',"const testBlobs=new Map();async function blobOp(action,key,value){if(action==='put')testBlobs.set(key,value);else if(action==='delete')testBlobs.delete(key);else return testBlobs.get(key);}",code,flags=re.M)
+    parts.append(code)
+   page.add_script_tag(content='(async()=>{'+pre+'\n'+'\n'.join(parts)+'\n})().catch(e=>{setTimeout(()=>{throw e},0)});')
+  else:
+   page.route(origin+'/**',asset)
+   page.route('https://tile.openstreetmap.org/**',lambda r:r.abort())
   def goto(path):
-   page.goto('http://127.0.0.1:5173/#'+path);page.wait_for_selector('main:not(:has(.loading))')
+   if offline:
+    page.evaluate('(path)=>{location.hash=path}',path)
+   else:page.goto(origin+'/#'+path)
+   page.wait_for_selector('main[data-route="'+path.split('?')[0]+'"]:not(:has(.loading))')
+  def go_url(url):
+   goto(url.split('#',1)[1])
   def login(who):
    goto('/login');page.locator(f'[data-user="{who}"]').click();page.wait_for_selector('main:not(:has(.loading))');expect(page.locator('.account')).to_be_visible()
-  goto('/');expect(page.get_by_role('heading',name=re.compile('Sua cidade'))).to_be_visible();page.screenshot(path=str(shots/'home.png'),full_page=False)
-  goto('/explorar');expect(page.locator('.map-pin').first).to_be_visible();page.locator('#list-view').click();expect(page.locator('.cards-grid .occ-card')).to_have_count(5)
+  goto('/');expect(page.get_by_role('heading',name=re.compile('O que acontece'))).to_be_visible();page.screenshot(path=str(shots/'home.png'),full_page=False)
+  goto('/explorar');expect(page.locator('.map-pin').first).to_be_visible();page.locator('.map-focus').first.click();expect(page.locator('#map-selection')).to_be_visible();expect(page.locator('.occ-card.is-selected')).to_have_count(1);page.locator('#map-selection button').click();expect(page.locator('#map-selection')).to_be_hidden();page.locator('#toggle-results').click();expect(page.locator('.map-result-list')).to_be_hidden();page.locator('#toggle-results').click();page.locator('#list-view').click();expect(page.locator('.cards-grid .occ-card')).to_have_count(5)
   page.locator('select[name=category]').select_option('flood');page.locator('#filters button[type=submit]').click();expect(page.locator('.cards-grid .occ-card')).to_have_count(1)
-  login('demo-citizen');goto('/nova');page.fill('[name=title]','Teste acadêmico de iluminação');page.select_option('[name=category_id]','light');page.fill('[name=description]','Registro fictício para verificar o fluxo da plataforma.');page.fill('[name=address]','Belém, localização ilustrativa');page.fill('#lat','-1.454');page.fill('#lng','-48.481');
+  goto('/nova');expect(page.get_by_role('heading',name='Entre para continuar')).to_be_visible();page.get_by_role('link',name='Entrar na plataforma').last.click();page.locator('[data-user=demo-citizen]').click();expect(page.locator('#occ-form')).to_be_visible();page.fill('[name=title]','Teste acadêmico de iluminação');page.select_option('[name=category_id]','light');page.fill('textarea[name=description]','Registro fictício para verificar o fluxo da plataforma.');page.fill('[name=address]','Belém, localização ilustrativa');page.fill('#lat','-1.454');page.fill('#lng','-48.481');
   png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP6sAAAAASUVORK5CYII=')
   page.locator('input[type=file]').set_input_files({'name':'evidencia.png','mimeType':'image/png','buffer':png});expect(page.locator('.file-card')).to_have_count(1);page.locator('[data-desc]').fill('Fotografia ilustrativa');page.locator('#occ-form button[type=submit]').click();expect(page.get_by_role('heading',name='Teste acadêmico de iluminação')).to_be_visible(timeout=12000);url=page.url;expect(page.locator('.detail-head .status')).to_have_text('Pendente de análise');page.locator('.load-media').click();expect(page.locator('.media-loaded img')).to_be_visible();
-  page.locator('#logout').click();page.wait_for_selector('main:not(:has(.loading))');page.goto(url);expect(page.locator('.error-box')).to_be_visible();
-  login('demo-admin');goto('/admin');expect(page.get_by_role('heading',name='Painel de gestão')).to_be_visible();page.screenshot(path=str(shots/'admin.png'),full_page=False);page.goto(url);expect(page.locator('#moderate-form')).to_be_visible();page.select_option('#moderate-form select','published');page.fill('#moderate-form textarea','Registro fictício aprovado para demonstração.');page.locator('#moderate-form button[type=submit]').click();expect(page.locator('.detail-head .status')).to_have_text('Publicada');
-  login('demo-neighbor');page.goto(url);expect(page.locator('#confirm')).to_be_visible();page.locator('#confirm').click();expect(page.locator('#confirm')).to_be_disabled();expect(page.locator('.confirmation-count strong')).to_have_text('1');page.locator('#follow').click();expect(page.locator('#follow')).to_have_text('Deixar de acompanhar');page.select_option('#entry-kind','update');page.fill('#entry-form textarea','Nova evidência fictícia: a iluminação continua apagada.');page.locator('#entry-form button[type=submit]').click();expect(page.locator('.timeline').get_by_text('Aguardando análise')).to_be_visible();
-  login('demo-admin');goto('/admin/contribuicoes');expect(page.get_by_text('Nova evidência fictícia: a iluminação continua apagada.')).to_be_visible();page.goto(url);page.locator('.moderate-entry[data-status=approved]').last.click();expect(page.locator('.timeline .mini-tag')).to_have_count(0);page.select_option('#moderate-form select','resolved');page.locator('#moderate-form button[type=submit]').click();expect(page.locator('.detail-head .status')).to_have_text('Resolvida');
+  page.locator('#logout').click();page.wait_for_selector('main:not(:has(.loading))');go_url(url);expect(page.locator('.error-box')).to_be_visible();
+  login('demo-admin');goto('/admin');expect(page.get_by_role('heading',name='Painel de gestão')).to_be_visible();page.screenshot(path=str(shots/'admin.png'),full_page=False);go_url(url);expect(page.locator('#moderate-form')).to_be_visible();page.select_option('#moderate-form select','published');page.fill('#moderate-form textarea','Registro fictício aprovado para demonstração.');page.locator('#moderate-form button[type=submit]').click();expect(page.locator('.detail-head .status')).to_have_text('Publicada');
+  login('demo-neighbor');go_url(url);expect(page.locator('#confirm')).to_be_visible();page.locator('#confirm').click();expect(page.locator('#confirm')).to_be_disabled();expect(page.locator('.confirmation-count strong')).to_have_text('1');page.locator('#follow').click();expect(page.locator('#follow')).to_have_text('Deixar de acompanhar');page.select_option('#entry-kind','update');page.fill('#entry-form textarea','Nova evidência fictícia: a iluminação continua apagada.');page.locator('#entry-form button[type=submit]').click();expect(page.locator('.timeline').get_by_text('Aguardando análise')).to_be_visible();
+  login('demo-admin');goto('/admin/contribuicoes');expect(page.get_by_text('Nova evidência fictícia: a iluminação continua apagada.')).to_be_visible();go_url(url);page.locator('.moderate-entry[data-status=approved]').last.click();expect(page.locator('.timeline .mini-tag')).to_have_count(0);page.select_option('#moderate-form select','resolved');page.locator('#moderate-form button[type=submit]').click();expect(page.locator('.detail-head .status')).to_have_text('Resolvida');
   login('demo-citizen');goto('/notificacoes');expect(page.locator('.notification-row').first).to_be_visible();page.locator('#mark-notifications').click();expect(page.locator('.notification-row.unread')).to_have_count(0);
   goto('/admin');expect(page.locator('.error-box')).to_be_visible();
-  page.set_viewport_size({'width':390,'height':844});goto('/');page.screenshot(path=str(shots/'mobile.png'),full_page=False);assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Mobile horizontal overflow'
+  for width in [320,390,768,1024,1440]:
+   page.set_viewport_size({'width':width,'height':844})
+   for path in ['/','/explorar','/nova','/login','/perfil','/minhas']:
+    goto(path);assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1'), f'Horizontal overflow: {width} {path}'
+   if width<=800:
+    goto('/');expect(page.locator('.mobile-nav')).to_be_visible();page.locator('#menu').click();expect(page.locator('#sidebar')).to_have_class(re.compile('open'));page.locator('#nav-scrim').click(position={'x':width-6,'y':100});expect(page.locator('#sidebar')).not_to_have_class(re.compile('open'))
+    goto('/explorar');page.locator('#map-view').click();expect(page.locator('#explore-map')).to_be_visible();assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1'), f'Map overflow at {width}'
+    if width==390:page.screenshot(path=str(shots/'mobile-map.png'),full_page=False);goto('/');page.screenshot(path=str(shots/'mobile.png'),full_page=False)
   assert not errors, errors
-  print('E2E OK: home, map/list/filter, citizen create/media, guest privacy, admin approval, unique confirmation, follow, update moderation, notification, citizen admin denial, responsive mobile.')
+  print(('OFFLINE UI OK: ' if offline else 'E2E OK: ')+'home, map/list/filter, citizen create/media, guest privacy, admin approval, unique confirmation, follow, update moderation, notification, citizen admin denial, responsive mobile.')
   browser.close()
 finally:
- if server: server.terminate();server.wait(timeout=5)
+ pass

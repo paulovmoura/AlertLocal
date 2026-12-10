@@ -22,3 +22,6 @@ export const uid=()=>crypto.randomUUID();
 export const now=()=>new Date().toISOString();
 export const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const safeColor=c=>/^#[0-9a-f]{6}$/i.test(c||'')?c:'#64748b';
+
+// Only known in-app destinations can be restored after authentication.
+export function safeReturnPath(value){return typeof value==='string'&&/^\/(?:nova|minhas|perfil|notificacoes|admin(?:\/(?:registros|contribuicoes|denuncias|categorias))?|(?:ocorrencia|editar)\/[a-zA-Z0-9-]{1,80})$/.test(value)?value:'';}
