@@ -138,3 +138,12 @@ O mapa utiliza dados © [OpenStreetMap contributors](https://www.openstreetmap.o
 ---
 
 <div align="center"><strong>AlertaLocal</strong> · Projeto acadêmico · Construindo uma comunidade mais participativa.</div>
+
+---
+
+## Vídeo Pitch
+
+Conheça o **AlertaLocal — Cidadania em movimento**, sua proposta, funcionalidades e impacto na comunidade.
+
+[![Assistir ao vídeo](https://img.shields.io/badge/Assistir-Vídeo%20Pitch-167D57?style=for-the-badge&logo=youtube&logoColor=white)](https://github.com/paulovmoura/AlertLocal/blob/main/docs/videos/AlertaLocal-Pitch.mp4)
+
